@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Email Embedding Visualisation</title>
+    <script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #f5f5f5;
+            color: #333;
+        }
+        .container {
+            display: flex;
+            height: 100vh;
+            padding: 10px;
+            gap: 10px;
+        }
+        .plots-section {
+            flex: 2;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .header {
+            display: flex;
+            align-items: center;
+            gap: 15px;
+            padding: 10px;
+            background: white;
+            border-radius: 8px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+        }
+        .header h1 {
+            font-size: 18px;
+            font-weight: 600;
+        }
+        .btn {
+            padding: 8px 16px;
+            background: #3366cc;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        .btn:hover {
+            background: #2851a3;
+        }
+        .btn:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+        .file-input {
+            display: none;
+        }
+        .legend {
+            display: flex;
+            gap: 15px;
+            margin-left: auto;
+        }
+        .legend-item {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            font-size: 13px;
+        }
+        .legend-color {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+        }
+        .plots-grid {
+            flex: 1;
+            display: grid;
+            gap: 10px;
+            min-height: 0;
+        }
+        .plot-wrapper {
+            background: white;
+            border-radius: 8px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+        }
+        .plot-title {
+            padding: 8px 12px;
+            font-size: 13px;
+            font-weight: 600;
+            border-bottom: 1px solid #eee;
+        }
+        .plot-container {
+            flex: 1;
+            min-height: 0;
+        }
+        .sidebar {
+            flex: 1;
+            background: white;
+            border-radius: 8px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            min-width: 350px;
+            max-width: 450px;
+        }
+        .sidebar-header {
+            padding: 15px;
+            border-bottom: 1px solid #eee;
+        }
+        .sidebar-header h2 {
+            font-size: 16px;
+            margin-bottom: 10px;
+        }
+        .email-meta {
+            font-size: 13px;
+            line-height: 1.6;
+        }
+        .email-meta strong {
+            color: #666;
+        }
+        .email-body-section {
+            padding: 15px;
+            border-bottom: 1px solid #eee;
+            max-height: 200px;
+            overflow-y: auto;
+        }
+        .email-body-section h3 {
+            font-size: 13px;
+            color: #666;
+            margin-bottom: 8px;
+        }
+        .email-body {
+            font-size: 12px;
+            white-space: pre-wrap;
+            word-wrap: break-word;
+            font-family: monospace;
+            background: #f8f8f8;
+            padding: 10px;
+            border-radius: 4px;
+            max-height: 150px;
+            overflow-y: auto;
+        }
+        .neighbors-section {
+            flex: 1;
+            overflow-y: auto;
+            padding: 15px;
+        }
+        .neighbors-section h3 {
+            font-size: 14px;
+            margin-bottom: 12px;
+        }
+        .model-neighbors {
+            margin-bottom: 20px;
+        }
+        .model-neighbors h4 {
+            font-size: 13px;
+            padding: 6px 10px;
+            border-radius: 4px;
+            margin-bottom: 8px;
+            color: white;
+        }
+        .neighbor-item {
+            padding: 8px;
+            margin-bottom: 6px;
+            background: #f8f8f8;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 12px;
+            border-left: 3px solid transparent;
+        }
+        .neighbor-item:hover {
+            background: #eef;
+        }
+        .neighbor-subject {
+            font-weight: 600;
+            margin-bottom: 3px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .neighbor-recipients {
+            color: #666;
+            font-size: 11px;
+            margin-bottom: 3px;
+        }
+        .neighbor-preview {
+            color: #888;
+            font-size: 11px;
+            white-space: pre-wrap;
+            max-height: 40px;
+            overflow: hidden;
+        }
+        .placeholder {
+            color: #999;
+            font-style: italic;
+            text-align: center;
+            padding: 30px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="plots-section">
+            <div class="header">
+                <h1>Email Embedding Comparison</h1>
+                <input type="file" id="file-input" class="file-input" accept=".json" onchange="handleFileSelect(event)">
+                <button class="btn" onclick="document.getElementById('file-input').click()">Load Data File</button>
+                <button class="btn" id="random-btn" onclick="selectRandomEmail()" disabled>Select Random Email</button>
+                <label style="font-size:13px;">Clusters (n): <input type="range" id="cluster-slider" min="2" max="30" value="9" style="vertical-align:middle;">
+                    <span id="cluster-val">9</span> (silhouette: <span id="silhouette-val">-</span>)</label>
+                <div class="legend" id="legend"></div>
+            </div>
+            <div class="plots-grid" id="plots-grid"></div>
+        </div>
+        <div class="sidebar">
+            <div class="sidebar-header">
+                <h2>Selected Email</h2>
+                <div class="email-meta" id="email-meta">
+                    <p class="placeholder">Click a point or use Random Email button</p>
+                </div>
+            </div>
+            <div class="email-body-section">
+                <h3>Body</h3>
+                <div class="email-body" id="email-body">-</div>
+            </div>
+            <div class="neighbors-section">
+                <h3 style="display:flex;justify-content:space-between;align-items:center;">
+                    Nearest Neighbors
+                    <label style="font-size:12px;font-weight:normal;">
+                        <input type="range" id="neighbor-slider" min="1" max="20" value="5" style="width:80px;vertical-align:middle;">
+                        <span id="neighbor-val">5</span>
+                    </label>
+                </h3>
+                <div id="neighbors-content">
+                    <p class="placeholder">Select an email to see neighbors</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let visData = null;
+        let selectedIdx = null;  // This is now an original_idx
+        let plots = {};
+        let emailLookup = {};  // Maps original_idx -> email object
+        let nClusters = 9;
+        let nNeighbors = 5;
+
+        // Color palette for clusters
+        const CLUSTER_COLORS = [
+            '#e6194b', '#3cb44b', '#ffe119', '#4363d8', '#f58231',
+            '#911eb4', '#46f0f0', '#f032e6', '#bcf60c', '#fabebe',
+            '#008080', '#e6beff', '#9a6324', '#fffac8', '#800000'
+        ];
+
+        function handleFileSelect(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                try {
+                    visData = JSON.parse(e.target.result);
+                    initVisualization();
+                    document.getElementById('random-btn').disabled = false;
+                } catch (err) {
+                    console.error('Failed to parse JSON:', err);
+                    document.getElementById('plots-grid').innerHTML =
+                        '<p class="placeholder">Failed to parse JSON file.</p>';
+                }
+            };
+            reader.readAsText(file);
+        }
+
+        function initVisualization() {
+            // Build email lookup by original_idx
+            emailLookup = {};
+            visData.emails.forEach(e => emailLookup[e.original_idx] = e);
+
+            const modelNames = Object.keys(visData.models);
+            const nModels = modelNames.length;
+
+            // Set grid columns
+            const plotsGrid = document.getElementById('plots-grid');
+            plotsGrid.style.gridTemplateColumns = `repeat(${nModels}, 1fr)`;
+            plotsGrid.style.gridTemplateRows = 'repeat(2, 1fr)';
+
+
+            // Create plots - UMAP row then PCA row
+            ['umap', 'pca'].forEach(projType => {
+                modelNames.forEach(modelName => {
+                    createPlot(modelName, projType);
+                });
+            });
+
+            // Set up slider handlers
+            document.getElementById('cluster-slider').oninput = (e) => {
+                nClusters = parseInt(e.target.value);
+                document.getElementById('cluster-val').textContent = nClusters;
+                updateClusterColors();
+            };
+
+            document.getElementById('neighbor-slider').oninput = (e) => {
+                nNeighbors = parseInt(e.target.value);
+                document.getElementById('neighbor-val').textContent = nNeighbors;
+                if (selectedIdx !== null) {
+                    updateNeighbors(selectedIdx);
+                    highlightOnAllPlots(selectedIdx);
+                }
+            };
+
+            // Set initial silhouette score
+            const firstModel = Object.values(visData.models)[0];
+            document.getElementById('silhouette-val').textContent = firstModel.silhouette_scores[nClusters];
+        }
+
+        function createPlot(modelName, projType) {
+            const plotsGrid = document.getElementById('plots-grid');
+            const model = visData.models[modelName];
+            const coords = projType === 'umap' ? model.umap_coords : model.pca_coords;
+
+            const wrapper = document.createElement('div');
+            wrapper.className = 'plot-wrapper';
+            wrapper.innerHTML = `
+                <div class="plot-title">${modelName} - ${projType.toUpperCase()}</div>
+                <div class="plot-container" id="plot-${modelName}-${projType}"></div>
+            `;
+            plotsGrid.appendChild(wrapper);
+
+            const x = coords.map(c => c[0]);
+            const y = coords.map(c => c[1]);
+            // Map positions to correct subjects using original_indices
+            const subjects = model.original_indices.map(origIdx => {
+                const email = emailLookup[origIdx];
+                return email ? email.subject.substring(0, 50) : '';
+            });
+            const clusterColors = model.clusters[nClusters].map(c => CLUSTER_COLORS[c % CLUSTER_COLORS.length]);
+
+            const trace = {
+                x: x,
+                y: y,
+                mode: 'markers',
+                type: 'scatter',
+                marker: {
+                    color: clusterColors,
+                    size: 6,
+                    opacity: 0.7,
+                },
+                text: subjects,
+                hoverinfo: 'text',
+                hovertemplate: '%{text}<extra></extra>',
+            };
+
+            const layout = {
+                margin: { l: 30, r: 10, t: 10, b: 30 },
+                xaxis: { showgrid: false, zeroline: false, showticklabels: false },
+                yaxis: { showgrid: false, zeroline: false, showticklabels: false },
+                hovermode: 'closest',
+                dragmode: 'pan',
+            };
+
+            const config = {
+                responsive: true,
+                displayModeBar: false,
+                scrollZoom: true,
+            };
+
+            const plotId = `plot-${modelName}-${projType}`;
+            Plotly.newPlot(plotId, [trace], layout, config);
+
+            // Store reference
+            if (!plots[modelName]) plots[modelName] = {};
+            plots[modelName][projType] = plotId;
+
+            // Click handler - convert position to original_idx
+            document.getElementById(plotId).on('plotly_click', (data) => {
+                if (data.points.length > 0) {
+                    const position = data.points[0].pointIndex;
+                    const originalIdx = model.original_indices[position];
+                    selectEmail(originalIdx);
+                }
+            });
+        }
+
+        function updateClusterColors() {
+            Object.keys(plots).forEach(modelName => {
+                const model = visData.models[modelName];
+                const clusterColors = model.clusters[nClusters].map(c => CLUSTER_COLORS[c % CLUSTER_COLORS.length]);
+                Object.keys(plots[modelName]).forEach(projType => {
+                    const plotId = plots[modelName][projType];
+                    Plotly.restyle(plotId, { 'marker.color': [clusterColors] });
+                });
+            });
+            // Update silhouette score display (use first model's score)
+            const firstModel = Object.values(visData.models)[0];
+            document.getElementById('silhouette-val').textContent = firstModel.silhouette_scores[nClusters];
+        }
+
+        function selectEmail(originalIdx) {
+            selectedIdx = originalIdx;
+            const email = emailLookup[originalIdx];
+
+            // Update email meta
+            const recipients = email.recipients.slice(0, 3).join(', ');
+            const moreRecip = email.recipients.length > 3 ? ` (+${email.recipients.length - 3} more)` : '';
+
+            document.getElementById('email-meta').innerHTML = `
+                <p><strong>Subject:</strong> ${escapeHtml(email.subject)}</p>
+                <p><strong>From:</strong> ${escapeHtml(email.sender)}</p>
+                <p><strong>To:</strong> ${escapeHtml(recipients)}${moreRecip}</p>
+                <p><strong>Date:</strong> ${escapeHtml(email.date)}</p>
+            `;
+
+            // Update body
+            document.getElementById('email-body').textContent = email.body_full;
+
+            // Update neighbors
+            updateNeighbors(originalIdx);
+
+            // Highlight on all plots
+            highlightOnAllPlots(originalIdx);
+        }
+
+        function updateNeighbors(originalIdx) {
+            const container = document.getElementById('neighbors-content');
+            const modelNames = Object.keys(visData.models);
+
+            let html = '';
+            modelNames.forEach(modelName => {
+                const model = visData.models[modelName];
+                // Find position of this originalIdx in this model
+                const position = model.original_indices.indexOf(originalIdx);
+
+                html += `
+                    <div class="model-neighbors">
+                        <h4 style="background:#555">${modelName}</h4>
+                `;
+
+                if (position === -1) {
+                    html += '<p style="padding:8px;color:#999;font-size:12px;">Email not in this model</p>';
+                } else {
+                    // Neighbors are already original_indices, slice to nNeighbors
+                    const neighborOriginalIndices = model.neighbors[position].slice(0, nNeighbors);
+
+                    neighborOriginalIndices.forEach((neighborOrigIdx, rank) => {
+                        const neighbor = emailLookup[neighborOrigIdx];
+                        if (!neighbor) return;  // Skip if neighbor not found
+                        const recips = neighbor.recipients.slice(0, 3).join(', ');
+                        // Find neighbor's position for cluster color
+                        const neighborPos = model.original_indices.indexOf(neighborOrigIdx);
+                        const clusterColor = neighborPos !== -1
+                            ? CLUSTER_COLORS[model.clusters[nClusters][neighborPos] % CLUSTER_COLORS.length]
+                            : '#ccc';
+
+                        html += `
+                            <div class="neighbor-item" style="border-left-color:${clusterColor}"
+                                 onclick="selectEmail(${neighborOrigIdx})">
+                                <div class="neighbor-subject">${rank + 1}. ${escapeHtml(neighbor.subject)}</div>
+                                <div class="neighbor-recipients">${escapeHtml(recips || neighbor.sender)}</div>
+                                <div class="neighbor-preview">${escapeHtml(neighbor.body_preview)}</div>
+                            </div>
+                        `;
+                    });
+                }
+
+                html += '</div>';
+            });
+
+            container.innerHTML = html;
+        }
+
+        function highlightOnAllPlots(originalIdx) {
+            Object.keys(plots).forEach(modelName => {
+                Object.keys(plots[modelName]).forEach(projType => {
+                    const plotId = plots[modelName][projType];
+                    const model = visData.models[modelName];
+                    const coords = projType === 'umap' ? model.umap_coords : model.pca_coords;
+                    const n = coords.length;
+
+                    // Create size and opacity arrays - highlight selected
+                    const sizes = new Array(n).fill(6);
+                    const opacities = new Array(n).fill(0.5);
+
+                    // Find position of selected email in this model
+                    const selectedPos = model.original_indices.indexOf(originalIdx);
+                    if (selectedPos !== -1) {
+                        sizes[selectedPos] = 14;
+                        opacities[selectedPos] = 1;
+
+                        // Also highlight neighbors for this model (neighbors are original_indices)
+                        const neighborOrigIndices = model.neighbors[selectedPos].slice(0, nNeighbors);
+                        neighborOrigIndices.forEach(neighborOrigIdx => {
+                            // Find position of neighbor in this model
+                            const neighborPos = model.original_indices.indexOf(neighborOrigIdx);
+                            if (neighborPos !== -1) {
+                                sizes[neighborPos] = 10;
+                                opacities[neighborPos] = 0.9;
+                            }
+                        });
+                    }
+
+                    Plotly.restyle(plotId, {
+                        'marker.size': [sizes],
+                        'marker.opacity': [opacities],
+                    });
+                });
+            });
+        }
+
+        function selectRandomEmail() {
+            const n = visData.emails.length;
+            const randomEmail = visData.emails[Math.floor(Math.random() * n)];
+            selectEmail(randomEmail.original_idx);
+        }
+
+        function escapeHtml(text) {
+            if (!text) return '';
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+    </script>
+</body>
+</html>
