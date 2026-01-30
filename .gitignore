@@ -2,6 +2,8 @@
 /untrained/resources
 /untrained/__pycache__
 /__pycache__
+/config
+/data
 /venv
 todo.md
 Modelfile.gemma
