@@ -5,6 +5,7 @@
 /__pycache__
 /config
 /data
+/models
 /venv
 todo.md
 exploration_report.md

@@ -16,6 +16,10 @@ def _load_config():
 
 _config = _load_config()
 CATEGORIES = _config["categories"]
+CATEGORY_DESCRIPTIONS = _config.get("category_descriptions", {})
+CLASSIFIER_EXCLUDED = _config.get("classifier_excluded", [])
+PRECISION_TARGETS = _config.get("precision_targets", {})
+TRAIN_VAL_TEST_SPLIT = _config.get("train_val_test_split", [0.70, 0.15, 0.15])
 LABELLED_ACCOUNT = _config["labelled_account"]
 UNLABELLED_ACCOUNT = _config["unlabelled_account"]
 
