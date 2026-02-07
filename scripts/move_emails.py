@@ -14,42 +14,47 @@
 #
 # Cross-account move strategy (Gmail -> Mailbox.org):
 #   1. duplicate message to destination mailbox (AppleScript 'duplicate' command)
-#   2. move original to Gmail Trash (AppleScript 'move' - required for Gmail IMAP)
+#   2. check message has arrived (also provides some backpressure to avoid adding too many to the to do list)
+#   3. move original to Gmail Trash (AppleScript 'move' - required for Gmail IMAP)
 
 import argparse
 import time
 from datetime import datetime
 
+from Foundation import NSPredicate
 from ScriptingBridge import SBApplication
 from rich.console import Console
 
-from db import get_connection, UNLABELLED_ACCOUNT, LABELLED_ACCOUNT
+from db import get_connection, UNLABELLED_ACCOUNT, LABELLED_ACCOUNT, CATEGORIES
 
 console = Console()
 
-CHECKPOINT_INTERVAL = 50
-BATCH_SIZE = 3  # messages to process before waiting
-ACTIVITY_THRESHOLD = 5  # wait until background activities drop below this
-ACTIVITY_POLL_INTERVAL = 2  # seconds between polls
-ACTIVITY_TIMEOUT = 300  # give up waiting after this many seconds
+SYNC_POLL_INTERVAL = 2  # seconds between checks for message arrival
+SYNC_TIMEOUT = 600  # give up waiting after 10 minutes
+UNLABELLED_MAILBOX = "Unsorted" # Only scan the unsorted mailbox to find messages to move
+GMAIL_TRASH_MAILBOX = "Trash"
 
-
-def wait_for_sync(mail_app, status=None):
-    # Wait until Mail.app's background activity count drops below threshold.
-    elapsed = 0
-    while elapsed < ACTIVITY_TIMEOUT:
-        count = mail_app.backgroundActivityCount()
-        if count < ACTIVITY_THRESHOLD:
-            return
-        msg = f"[yellow]Waiting for sync ({count} activities)...[/yellow]"
+def wait_for_arrival(dest_mailbox, mail_id, status=None):
+    # Wait until a message with the given mail_id appears in dest_mailbox.
+    # Returns True if found, False if timed out.
+    predicate = NSPredicate.predicateWithFormat_("messageId == %@", mail_id)
+    start = time.monotonic()
+    while True:
+        elapsed = time.monotonic() - start
+        if elapsed >= SYNC_TIMEOUT:
+            break
+        matches = dest_mailbox.messages().filteredArrayUsingPredicate_(predicate)
+        if len(matches) > 0:
+            return True
+        msg = f"[yellow]Waiting for IMAP sync for {mail_id} ({int(elapsed)}s)...[/yellow]"
         if status:
             status.update(msg)
-        time.sleep(ACTIVITY_POLL_INTERVAL)
-        elapsed += ACTIVITY_POLL_INTERVAL
-    console.print("[yellow]Sync wait timed out, continuing anyway[/yellow]")
+        time.sleep(SYNC_POLL_INTERVAL)
+    console.print(f"[yellow]Sync timed out for {mail_id}[/yellow]")
+    return False
 
 
-def safe_str(value) -> str:
+def safe_str(value) -> str | None:
     # Convert AppleScript value to string safely.
     if value is None:
         return None
@@ -66,7 +71,6 @@ def find_account(mail_app, account_name: str):
             return account
     return None
 
-
 def build_mailbox_cache(account):
     # Build a dict of mailbox_name -> mailbox object for the account.
     cache = {}
@@ -75,41 +79,6 @@ def build_mailbox_cache(account):
         if name:
             cache[name] = mailbox
     return cache
-
-
-GMAIL_TRASH_MAILBOX = "Trash"  # Verified mailbox name in Jake Gmail account
-
-
-def create_mailbox(account, mailbox_name: str, mailbox_cache: dict):
-    # Create a mailbox in the account if it doesn't exist.
-    if mailbox_name in mailbox_cache:
-        return mailbox_cache[mailbox_name]
-
-    console.print(f"[yellow]Creating mailbox: {mailbox_name}[/yellow]")
-
-    # Use AppleScript via osascript for mailbox creation
-    # ScriptingBridge's make() is notoriously finicky
-    import subprocess
-    script = f'''
-        tell application "Mail"
-            tell account "{account.name()}"
-                make new mailbox with properties {{name:"{mailbox_name}"}}
-            end tell
-        end tell
-    '''
-    result = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
-    if result.returncode != 0:
-        raise RuntimeError(f"Failed to create mailbox '{mailbox_name}': {result.stderr}")
-
-    # Refresh cache - find the newly created mailbox
-    for mailbox in account.mailboxes():
-        name = safe_str(mailbox.name())
-        if name == mailbox_name:
-            mailbox_cache[mailbox_name] = mailbox
-            return mailbox
-
-    raise RuntimeError(f"Mailbox '{mailbox_name}' created but not found in account")
-
 
 def get_pending_summary(conn, category_filter: str = None):
     # Get summary of pending moves for display.
@@ -158,7 +127,16 @@ def mark_moved(conn, email_id: int):
     )
 
 
-def move_emails_from_mailbox(conn, mail_app, mailbox, mailbox_name: str,
+def update_final_label_and_mark_moved(conn, email_id: int, new_label: str):
+    # Update final_label and mark as moved for manually reclassified emails.
+    cursor = conn.cursor()
+    cursor.execute(
+        "UPDATE emails SET final_label = ?, moved = 1, moved_at = ? WHERE id = ?",
+        (new_label, datetime.now().isoformat(), email_id)
+    )
+
+
+def move_emails_from_mailbox(conn, mailbox, mailbox_name: str,
                              dest_mailbox_cache: dict, gmail_trash,
                              pending_lookup: dict,
                              dry_run: bool = False, limit: int = None,
@@ -187,7 +165,6 @@ def move_emails_from_mailbox(conn, mail_app, mailbox, mailbox_name: str,
         return stats
 
     total_moved = lambda: stats["moved_recommended"] + stats["moved_reassigned"]
-    batch_count = 0
 
     def status_line():
         return (f"Checked: {stats['checked']} | "
@@ -200,7 +177,7 @@ def move_emails_from_mailbox(conn, mail_app, mailbox, mailbox_name: str,
     with console.status(status_line()) as status:
         for i in range(total - 1, -1, -1):
             # Check limit
-            if limit and total_moved() >= limit:
+            if limit is not None and total_moved() >= limit:
                 break
 
             stats["checked"] += 1
@@ -229,17 +206,6 @@ def move_emails_from_mailbox(conn, mail_app, mailbox, mailbox_name: str,
                 status.update(status_line())
                 continue
 
-            # Skip if already in destination (shouldn't happen for cross-account)
-            if mailbox_name == final_label:
-                mark_moved(conn, email_id)
-                del pending_lookup[mail_id]
-                if is_recommended:
-                    stats["moved_recommended"] += 1
-                else:
-                    stats["moved_reassigned"] += 1
-                status.update(status_line())
-                continue
-
             if dry_run:
                 if verbose:
                     console.print(f"[dim]Would move: {mail_id} -> {final_label}[/dim]")
@@ -259,23 +225,35 @@ def move_emails_from_mailbox(conn, mail_app, mailbox, mailbox_name: str,
                     console.print(f"[dim]  Subject: {subj_short}[/dim]")
                     console.print(f"[dim]  Destination: {final_label}[/dim]")
 
-                # Step 1: Duplicate to destination account
-                # AppleScript: duplicate theMessage to theMailbox
-                msg.duplicateTo_withProperties_(dest_mailbox, None)
+                # Check if already in destination (previous timed-out attempt)
+                predicate = NSPredicate.predicateWithFormat_("messageId == %@", mail_id)
+                existing = dest_mailbox.messages().filteredArrayUsingPredicate_(predicate)
+                already_there = len(existing) > 0
 
-                # Step 2: Move original to Gmail Trash (not delete - Gmail requires this)
-                # AppleScript: move theMessage to trashMailbox
+                if already_there:
+                    if verbose:
+                        console.print(f"[dim]  Already in destination, skipping duplicate[/dim]")
+                else:
+                    # Step 2: Duplicate to destination account
+                    msg.duplicateTo_withProperties_(dest_mailbox, None)
+
+                    # Step 3: Wait for message to arrive in destination (IMAP sync)
+                    if not wait_for_arrival(dest_mailbox, mail_id, status):
+                        console.print(f"[red]Timed out waiting for {mail_id} in {final_label}[/red]")
+                        stats["failed"] += 1
+                        continue
+
+                # Step 4: Move original to Gmail Trash (required for Gmail IMAP)
                 msg.moveTo_(gmail_trash)
 
                 mark_moved(conn, email_id)
+                conn.commit()
                 del pending_lookup[mail_id]
 
                 if is_recommended:
                     stats["moved_recommended"] += 1
                 else:
                     stats["moved_reassigned"] += 1
-
-                batch_count += 1
 
                 if verbose:
                     console.print(f"[green]  Success[/green]")
@@ -288,22 +266,83 @@ def move_emails_from_mailbox(conn, mail_app, mailbox, mailbox_name: str,
 
             status.update(status_line())
 
-            # Batch wait: pause after every BATCH_SIZE moves
-            if batch_count >= BATCH_SIZE:
-                wait_for_sync(mail_app, status)
-                batch_count = 0
-                status.update(status_line())
-
-            # Checkpoint DB
-            if total_moved() > 0 and total_moved() % CHECKPOINT_INTERVAL == 0:
-                conn.commit()
-
-    # Final wait if we moved anything
-    if batch_count > 0 and not dry_run:
-        console.print(f"[dim]Waiting for final sync...[/dim]")
-        wait_for_sync(mail_app)
-
     conn.commit()
+    return stats
+
+
+def reconcile_moved_emails(conn, dest_mailbox_cache: dict,
+                           pending_lookup: dict,
+                           dry_run: bool = False, limit: int = None,
+                           verbose: bool = False):
+    # Search destination mailboxes for emails that were manually moved outside the app.
+    # Updates database to reflect their actual location.
+    stats = {
+        "reconciled_accepted": 0,
+        "reconciled_reclassified": 0,
+        "still_missing": 0,
+    }
+
+    # Only search category mailboxes (skip INBOX, Trash, etc.)
+    category_mailboxes = {name: mb for name, mb in dest_mailbox_cache.items()
+                          if name in CATEGORIES}
+
+    if not category_mailboxes:
+        return stats
+
+    items = list(pending_lookup.items())
+    processed = 0
+
+    def status_line():
+        return (f"Checked: {processed} | "
+                f"[green]Accepted: {stats['reconciled_accepted']}[/green] | "
+                f"[cyan]Reclassified: {stats['reconciled_reclassified']}[/cyan] | "
+                f"Missing: {stats['still_missing']}")
+
+    console.print(f"\n[bold]Reconciling {len(items)} emails not found in source...[/bold]")
+
+    with console.status(status_line()) as status:
+        for mail_id, (email_id, final_label, _predicted_label, subject) in items:
+            if limit is not None and (stats["reconciled_accepted"] + stats["reconciled_reclassified"]) >= limit:
+                break
+
+            processed += 1
+            predicate = NSPredicate.predicateWithFormat_("messageId == %@", mail_id)
+
+            found_in = None
+            for dest_name, dest_mailbox in category_mailboxes.items():
+                try:
+                    matches = dest_mailbox.messages().filteredArrayUsingPredicate_(predicate)
+                    if len(matches) > 0:
+                        found_in = dest_name
+                        break
+                except Exception:
+                    continue
+
+            if found_in is None:
+                stats["still_missing"] += 1
+                if verbose:
+                    subj_short = (subject[:50] + "...") if subject and len(subject) > 50 else (subject or "(no subject)")
+                    console.print(f"[dim]Not found: {subj_short}[/dim]")
+            elif found_in == final_label:
+                stats["reconciled_accepted"] += 1
+                if not dry_run:
+                    mark_moved(conn, email_id)
+                    conn.commit()
+                if verbose:
+                    console.print(f"[green]Reconciled (accepted): {subject or mail_id} -> {found_in}[/green]")
+            else:
+                stats["reconciled_reclassified"] += 1
+                if not dry_run:
+                    update_final_label_and_mark_moved(conn, email_id, found_in)
+                    conn.commit()
+                if verbose:
+                    console.print(f"[cyan]Reconciled (reclassified): {subject or mail_id}: {final_label} -> {found_in}[/cyan]")
+
+            status.update(status_line())
+
+    if not dry_run:
+        conn.commit()
+
     return stats
 
 
@@ -376,20 +415,24 @@ def main():
         conn.close()
         return
 
-    # Ensure all destination mailboxes exist in the destination account
+    # Verify all destination mailboxes exist
     destinations = {label for _, label, _, _ in pending_lookup.values()}
-    for dest in destinations:
-        if dest not in dest_mailbox_cache:
-            if args.dry_run:
-                console.print(f"[yellow]Would create mailbox: {dest}[/yellow]")
-            else:
-                create_mailbox(dest_account, dest, dest_mailbox_cache)
+    missing = destinations - set(dest_mailbox_cache.keys())
+    if missing:
+        console.print(f"[red]Error: Missing destination mailboxes: {', '.join(sorted(missing))}[/red]")
+        console.print("[red]Create them manually in the mail client first.[/red]")
+        conn.close()
+        return
 
-    # Process source mailboxes - INBOX first since most emails are there
-    mailbox_order = []
-    if "INBOX" in source_mailbox_cache:
-        mailbox_order.append("INBOX")
-    mailbox_order.extend(name for name in source_mailbox_cache if name != "INBOX")
+    # Only scan the Unsorted mailbox (where unlabelled emails live)
+    if UNLABELLED_MAILBOX not in source_mailbox_cache:
+        console.print(f"[red]Error: Source mailbox '{UNLABELLED_MAILBOX}' not found[/red]")
+        console.print("[yellow]Available mailboxes in source account:[/yellow]")
+        for name in sorted(source_mailbox_cache.keys()):
+            console.print(f"[yellow]  {name}[/yellow]")
+        conn.close()
+        return
+    mailbox_order = [UNLABELLED_MAILBOX]
 
     total_stats = {
         "checked": 0,
@@ -397,6 +440,9 @@ def main():
         "moved_reassigned": 0,
         "not_reviewed": 0,
         "failed": 0,
+        "reconciled_accepted": 0,
+        "reconciled_reclassified": 0,
+        "still_missing": 0,
     }
 
     try:
@@ -405,21 +451,20 @@ def main():
             if not pending_lookup:
                 break
             total_moved = total_stats["moved_recommended"] + total_stats["moved_reassigned"]
-            if args.limit and total_moved >= args.limit:
+            if args.limit is not None and total_moved >= args.limit:
                 break
 
             remaining_limit = None
-            if args.limit:
+            if args.limit is not None:
                 remaining_limit = args.limit - total_moved
 
             mailbox = source_mailbox_cache[mailbox_name]
             stats = move_emails_from_mailbox(
-                conn, mail_app, mailbox, mailbox_name, dest_mailbox_cache,
-                gmail_trash, pending_lookup, args.dry_run, remaining_limit,
-                args.verbose
+                conn, mailbox, mailbox_name, dest_mailbox_cache, gmail_trash,
+                pending_lookup, args.dry_run, remaining_limit, args.verbose
             )
 
-            for key in total_stats:
+            for key in stats:
                 total_stats[key] += stats[key]
 
     except KeyboardInterrupt:
@@ -428,8 +473,20 @@ def main():
         conn.close()
         return
 
+    # Reconcile emails that were manually moved outside the app
+    total_moved = total_stats["moved_recommended"] + total_stats["moved_reassigned"]
+    if pending_lookup and (args.limit is None or total_moved < args.limit):
+        remaining_limit = None if args.limit is None else args.limit - total_moved
+        reconcile_stats = reconcile_moved_emails(
+            conn, dest_mailbox_cache, pending_lookup,
+            args.dry_run, remaining_limit, args.verbose
+        )
+        for key in reconcile_stats:
+            total_stats[key] += reconcile_stats[key]
+
     # Summary
     total_moved = total_stats["moved_recommended"] + total_stats["moved_reassigned"]
+    total_reconciled = total_stats["reconciled_accepted"] + total_stats["reconciled_reclassified"]
     console.print("\n[bold]Summary:[/bold]")
     console.print(f"  Checked: {total_stats['checked']}")
     console.print(f"  [green]Moved (recommended): {total_stats['moved_recommended']}[/green]")
@@ -437,8 +494,11 @@ def main():
     console.print(f"  Not reviewed: {total_stats['not_reviewed']}")
     if total_stats["failed"]:
         console.print(f"  [red]Failed: {total_stats['failed']}[/red]")
-    if pending_lookup and not args.dry_run:
-        console.print(f"  [yellow]Not found in mailbox: {len(pending_lookup)}[/yellow]")
+    if total_reconciled:
+        console.print(f"  [green]Reconciled (accepted): {total_stats['reconciled_accepted']}[/green]")
+        console.print(f"  [cyan]Reconciled (reclassified): {total_stats['reconciled_reclassified']}[/cyan]")
+    if total_stats["still_missing"]:
+        console.print(f"  [yellow]Still missing: {total_stats['still_missing']}[/yellow]")
 
     conn.close()
 
