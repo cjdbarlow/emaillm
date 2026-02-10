@@ -4,7 +4,7 @@
 # Options:
 #
 #    python mail_extractor.py --labelled    # Extract from category mailboxes
-#    python mail_extractor.py --unlabelled  # Extract from inbox
+#    python mail_extractor.py --unlabelled  # Extract from UNLABELLED_MAILBOX
 #    python mail_extractor.py --all         # Extract both
 
 import sqlite3
@@ -21,6 +21,7 @@ console = Console()
 
 # Setup
 BODY_MAX_CHARS = 6000
+UNLABELLED_MAILBOX = "Unsorted"
 
 # Extract domain from an email
 def extract_domain(address: str) -> str:
@@ -250,13 +251,13 @@ def extract_unlabelled_emails(mail_app, conn, existing_ids):
         console.print(f"[red]Error: Account '{UNLABELLED_ACCOUNT}' not found[/red]")
         return 0
 
-    # Get inbox
-    inbox = find_mailbox(account, "INBOX")
-    if not inbox:
-        console.print(f"[yellow]No inbox found for {UNLABELLED_ACCOUNT}[/yellow]")
+    # Get source mailbox
+    mailbox = find_mailbox(account, UNLABELLED_MAILBOX)
+    if not mailbox:
+        console.print(f"[yellow]Mailbox '{UNLABELLED_MAILBOX}' not found in {UNLABELLED_ACCOUNT}[/yellow]")
         return 0
 
-    messages = inbox.messages()
+    messages = mailbox.messages()
     message_count = len(messages)
 
     if message_count == 0:
@@ -264,13 +265,13 @@ def extract_unlabelled_emails(mail_app, conn, existing_ids):
 
     with make_progress() as progress:
         task = progress.add_task(
-            f"[cyan]{UNLABELLED_ACCOUNT}/INBOX[/cyan]",
+            f"[cyan]{UNLABELLED_ACCOUNT}/{UNLABELLED_MAILBOX}[/cyan]",
             total=message_count
         )
 
         for i in range(message_count):
             try:
-                progress.update(task, description=f"[cyan]{UNLABELLED_ACCOUNT}/INBOX[/cyan] ({i+1}/{message_count})")
+                progress.update(task, description=f"[cyan]{UNLABELLED_ACCOUNT}/{UNLABELLED_MAILBOX}[/cyan] ({i+1}/{message_count})")
                 message = messages[i]
 
                 # Skip early if we already have this email
@@ -280,7 +281,7 @@ def extract_unlabelled_emails(mail_app, conn, existing_ids):
                     progress.update(task, advance=1)
                     continue
 
-                email_data = extract_email_data(message, "INBOX", UNLABELLED_ACCOUNT)
+                email_data = extract_email_data(message, UNLABELLED_MAILBOX, UNLABELLED_ACCOUNT)
             except Exception:
                 progress.update(task, advance=1)
                 continue

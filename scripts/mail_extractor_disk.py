@@ -6,7 +6,7 @@
 # Options:
 #
 #    python mail_extractor_disk.py --labelled    # Extract from category mailboxes
-#    python mail_extractor_disk.py --unlabelled  # Uncategorised inbox to extract from
+#    python mail_extractor_disk.py --unlabelled  # Uncategorised mailbox to extract
 #    python mail_extractor_disk.py --all         # Extract both
 #    python mail_extractor_disk.py --stats       # Show database statistics
 
@@ -28,6 +28,7 @@ from db import get_connection, DB_PATH, CATEGORIES, LABELLED_ACCOUNT, UNLABELLED
 console = Console()
 
 BODY_MAX_CHARS = 6000
+UNLABELLED_MAILBOX = "Unsorted"
 MAIL_DIR = Path.home() / "Library" / "Mail" / "V10"
 ENVELOPE_DB = MAIL_DIR / "MailData" / "Envelope Index"
 
@@ -241,8 +242,8 @@ def find_unlabelled_account_dir(labelled_dir):
         if acct_dir == labelled_dir:
             continue
 
-        inbox_dir = acct_dir / "INBOX.mbox"
-        # Standard IMAP: INBOX.mbox has .emlx files directly
+        inbox_dir = acct_dir / f"{UNLABELLED_MAILBOX}.mbox"
+        # Standard IMAP: mailbox dir has .emlx files directly
         if inbox_dir.is_dir():
             files = list(inbox_dir.rglob("*.emlx"))
             if files:
@@ -255,7 +256,7 @@ def find_unlabelled_account_dir(labelled_dir):
         # Use Mail's Envelope Index to identify which are INBOX messages
         all_mail_dir = acct_dir / "[Gmail].mbox" / "All Mail.mbox"
         if all_mail_dir.is_dir():
-            rowid_filter = _gmail_inbox_rowids(acct_dir.name)
+            rowid_filter = _gmail_label_rowids(acct_dir.name, UNLABELLED_MAILBOX)
             if rowid_filter:
                 count = len(rowid_filter)
                 if best is None or count > best[0]:
@@ -270,16 +271,16 @@ def find_unlabelled_account_dir(labelled_dir):
     return acct_dir, inbox_dir, rowid_filter
 
 
-# Query Mail's Envelope Index for message ROWIDs labelled as INBOX
+# Query Mail's Envelope Index for message ROWIDs with a given Gmail label
 # for a given Gmail account UUID
-def _gmail_inbox_rowids(account_uuid):
+def _gmail_label_rowids(account_uuid, label):
     env_conn = sqlite3.connect(str(ENVELOPE_DB))
     cur = env_conn.cursor()
 
     cur.execute("""
         SELECT ROWID, total_count FROM mailboxes
         WHERE url = ?
-    """, (f"imap://{account_uuid}/INBOX",))
+    """, (f"imap://{account_uuid}/{label}",))
     row = cur.fetchone()
 
     if row is None:
@@ -396,13 +397,13 @@ def extract_unlabelled_emails(conn, existing_ids, labelled_dir):
 
     with make_progress() as progress:
         task = progress.add_task(
-            f"[cyan]{UNLABELLED_ACCOUNT}/INBOX[/cyan] "
+            f"[cyan]{UNLABELLED_ACCOUNT}/{UNLABELLED_MAILBOX}[/cyan] "
             f"({len(emlx_files)} files)",
             total=len(emlx_files),
         )
 
         inserted, skipped = process_emlx_files(
-            emlx_files, "INBOX", UNLABELLED_ACCOUNT,
+            emlx_files, UNLABELLED_MAILBOX, UNLABELLED_ACCOUNT,
             cursor, conn, existing_ids,
             is_labelled=False, human_label=None,
             progress=progress, task_id=task,
