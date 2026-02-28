@@ -120,6 +120,7 @@ def svc_classify(conn, svc_model, thresholds_data):
     cur.execute("""
         SELECT id, embeddings FROM emails
         WHERE is_labelled = 0 AND embeddings IS NOT NULL
+          AND predicted_label IS NULL
     """)
     rows = cur.fetchall()
 
